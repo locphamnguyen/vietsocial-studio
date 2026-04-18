@@ -53,6 +53,24 @@
                 {{ message.assigned_to.get_short_name|default:message.assigned_to.email|truncatechars:10 }}
             </span>
             {% endif %}
+            {% if crm_feature_enabled and message.lead %}
+            <span class="badge-pill" style="background: var(--success-50); color: var(--success-700);">
+                Lead · {{ message.lead.get_stage_display }}
+            </span>
+            <a href="{% url 'inbox:lead_detail' workspace_id=workspace.id lead_id=message.lead.id %}"
+               @click.stop
+               class="badge-pill"
+               style="background: var(--primary-soft); color: var(--brand-700);">
+                Open lead
+            </a>
+            {% elif crm_feature_enabled %}
+            <a href="{% url 'inbox:message_detail' workspace_id=workspace.id message_id=message.id %}"
+               @click.stop
+               class="badge-pill"
+               style="background: var(--surface-2); color: var(--text-secondary);">
+                Create lead
+            </a>
+            {% endif %}
             <!-- SLA -->
             {% if sla_config and sla_config.is_active and message.status != 'resolved' and message.status != 'archived' %}
             <span class="sla-countdown ml-auto"

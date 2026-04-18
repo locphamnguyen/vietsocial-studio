@@ -5,7 +5,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from apps.accounts.models import User
-from apps.composer.models import Idea, IdeaGroup, Post
+from apps.composer.models import Idea, IdeaGroup, PlatformPost, Post
 from apps.media_library.models import MediaAsset
 from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.organizations.models import Organization
@@ -452,3 +452,156 @@ class IdeaMediaFlowsTests(TestCase):
             kwargs={"workspace_id": self.workspace.id, "post_id": post.id},
         )
         self.assertEqual(payload["compose_url"], expected_compose_url)
+
+
+class ComposerApprovalGatingTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="manager@example.com", password="testpass123", tos_accepted_at=timezone.now()
+        )
+        self.org = Organization.objects.create(name="Approval Org")
+        self.workspace = Workspace.objects.create(
+            organization=self.org,
+            name="Approval Workspace",
+            approval_workflow_mode=Workspace.ApprovalWorkflowMode.REQUIRED_INTERNAL,
+        )
+        OrgMembership.objects.create(
+            user=self.user,
+            organization=self.org,
+            org_role=OrgMembership.OrgRole.OWNER,
+        )
+        WorkspaceMembership.objects.create(
+            user=self.user,
+            workspace=self.workspace,
+            workspace_role=WorkspaceMembership.WorkspaceRole.MANAGER,
+        )
+        self.social_account = SocialAccount.objects.create(
+            workspace=self.workspace,
+            platform="facebook",
+            account_platform_id="fb-approval",
+            account_name="Approval FB",
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+        self.client.force_login(self.user)
+
+    def _save_url(self, post=None):
+        if post is None:
+            return reverse("composer:save_post", kwargs={"workspace_id": self.workspace.id})
+        return reverse("composer:save_post_edit", kwargs={"workspace_id": self.workspace.id, "post_id": post.id})
+
+    def _base_payload(self, *, action="save_draft", post=None):
+        payload = {
+            "title": "Gate test",
+            "caption": "Testing approval gate",
+            "first_comment": "",
+            "internal_notes": "",
+            "tags": "",
+            "selected_accounts": str(self.social_account.id),
+            "action": action,
+        }
+        if post is not None:
+            payload["title"] = post.title
+            payload["caption"] = post.caption
+        return payload
+
+    def test_required_internal_blocks_schedule_before_approval(self):
+        response = self.client.post(self._save_url(), self._base_payload(action="publish_now"))
+
+        self.assertEqual(response.status_code, 403)
+        self.assertJSONEqual(
+            response.content,
+            {
+                "errors": {
+                    "approval": "This workspace requires internal approval before scheduling or publishing."
+                }
+            },
+        )
+
+    def test_required_internal_allows_schedule_after_platform_post_approved(self):
+        post = Post.objects.create(workspace=self.workspace, author=self.user, caption="Ready")
+        PlatformPost.objects.create(
+            post=post,
+            social_account=self.social_account,
+            status=PlatformPost.Status.APPROVED,
+        )
+
+        response = self.client.post(self._save_url(post), self._base_payload(action="publish_now", post=post))
+
+        self.assertEqual(response.status_code, 302)
+
+    def test_required_internal_and_client_blocks_when_pending_client(self):
+        self.workspace.approval_workflow_mode = Workspace.ApprovalWorkflowMode.REQUIRED_INTERNAL_AND_CLIENT
+        self.workspace.save(update_fields=["approval_workflow_mode", "updated_at"])
+
+        post = Post.objects.create(workspace=self.workspace, author=self.user, caption="Needs client")
+        PlatformPost.objects.create(
+            post=post,
+            social_account=self.social_account,
+            status=PlatformPost.Status.PENDING_CLIENT,
+        )
+
+        response = self.client.post(self._save_url(post), self._base_payload(action="add_to_queue", post=post))
+
+        self.assertEqual(response.status_code, 403)
+        self.assertJSONEqual(
+            response.content,
+            {
+                "errors": {
+                    "approval": "This workspace requires internal and client approval before scheduling or publishing."
+                }
+            },
+        )
+
+    def test_optional_mode_allows_direct_publish(self):
+        self.workspace.approval_workflow_mode = Workspace.ApprovalWorkflowMode.OPTIONAL
+        self.workspace.save(update_fields=["approval_workflow_mode", "updated_at"])
+
+        response = self.client.post(self._save_url(), self._base_payload(action="publish_now"))
+
+        self.assertEqual(response.status_code, 302)
+
+    def test_transition_endpoint_blocks_schedule_when_not_approval_ready(self):
+        post = Post.objects.create(workspace=self.workspace, author=self.user, caption="Transition gate")
+        platform_post = PlatformPost.objects.create(
+            post=post,
+            social_account=self.social_account,
+            status=PlatformPost.Status.DRAFT,
+        )
+
+        url = reverse(
+            "composer:transition_platform_post",
+            kwargs={
+                "workspace_id": self.workspace.id,
+                "post_id": post.id,
+                "platform_post_id": platform_post.id,
+            },
+        )
+        response = self.client.post(url, {"target_status": "scheduled"})
+
+        self.assertEqual(response.status_code, 403)
+        self.assertJSONEqual(
+            response.content,
+            {"error": "This workspace requires internal approval before scheduling or publishing."},
+        )
+
+    def test_transition_endpoint_allows_schedule_when_approved(self):
+        post = Post.objects.create(workspace=self.workspace, author=self.user, caption="Transition pass")
+        platform_post = PlatformPost.objects.create(
+            post=post,
+            social_account=self.social_account,
+            status=PlatformPost.Status.APPROVED,
+        )
+
+        url = reverse(
+            "composer:transition_platform_post",
+            kwargs={
+                "workspace_id": self.workspace.id,
+                "post_id": post.id,
+                "platform_post_id": platform_post.id,
+            },
+        )
+        response = self.client.post(url, {"target_status": "scheduled"})
+
+        self.assertEqual(response.status_code, 200)
+        platform_post.refresh_from_db()
+        self.assertEqual(platform_post.status, PlatformPost.Status.SCHEDULED)

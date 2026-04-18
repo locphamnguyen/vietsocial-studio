@@ -1,7 +1,9 @@
 """Views for the Unified Social Inbox (F-3.1)."""
 
 import logging
+import os
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Q
@@ -21,6 +23,10 @@ from .forms import (
     AssignForm,
     BulkActionForm,
     InternalNoteForm,
+    LeadAssignForm,
+    LeadConvertForm,
+    LeadFilterForm,
+    LeadStageForm,
     ReplyForm,
     SavedReplyForm,
     SentimentForm,
@@ -28,12 +34,14 @@ from .forms import (
     StatusForm,
 )
 from .models import (
+    InboxLead,
     InboxMessage,
     InboxReply,
     InboxSLAConfig,
     InternalNote,
     SavedReply,
 )
+from .services import LeadCaptureService
 
 logger = logging.getLogger(__name__)
 
@@ -44,9 +52,7 @@ def _detail_context(workspace, message):
     """Build the full context needed for the message detail panel."""
     sla_config = InboxSLAConfig.objects.filter(workspace=workspace, is_active=True).first()
     saved_replies = SavedReply.objects.for_workspace(workspace.id)
-    team_members = WorkspaceMembership.objects.filter(
-        workspace=workspace,
-    ).select_related("user")
+    team_members = _workspace_team_members(workspace)
     replies = list(message.replies.select_related("author"))
     notes = list(message.internal_notes.select_related("author"))
     thread = sorted(
@@ -65,6 +71,9 @@ def _detail_context(workspace, message):
         "reply_form": ReplyForm(),
         "note_form": InternalNoteForm(),
         "status_choices": InboxMessage.Status.choices,
+        "crm_feature_enabled": _crm_feature_enabled(),
+        "convert_form": LeadConvertForm(),
+        "lead": message.lead,
     }
 
 
@@ -82,6 +91,17 @@ def _get_workspace(request, workspace_id):
     return workspace
 
 
+def _crm_feature_enabled() -> bool:
+    setting_flag = getattr(settings, "FEATURE_FACEBOOK_CRM_LITE", None)
+    if setting_flag is not None:
+        return bool(setting_flag)
+    return os.getenv("FEATURE_FACEBOOK_CRM_LITE", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _workspace_team_members(workspace):
+    return WorkspaceMembership.objects.filter(workspace=workspace).select_related("user")
+
+
 # --- Main Feed ---
 
 
@@ -91,7 +111,7 @@ def inbox_feed(request, workspace_id):
     """Main inbox feed with filtering, pagination, and split-panel layout."""
     workspace = _get_workspace(request, workspace_id)
 
-    qs = InboxMessage.objects.for_workspace(workspace.id).select_related("social_account", "assigned_to")
+    qs = InboxMessage.objects.for_workspace(workspace.id).select_related("social_account", "assigned_to", "lead")
 
     # View shortcuts
     view = request.GET.get("view", "all")
@@ -143,9 +163,7 @@ def inbox_feed(request, workspace_id):
     sla_config = InboxSLAConfig.objects.filter(workspace=workspace, is_active=True).first()
 
     # Team members for assignment dropdown
-    team_members = WorkspaceMembership.objects.filter(
-        workspace=workspace,
-    ).select_related("user")
+    team_members = _workspace_team_members(workspace)
 
     # Connected accounts for filter dropdown
     social_accounts = SocialAccount.objects.filter(
@@ -160,6 +178,7 @@ def inbox_feed(request, workspace_id):
         "team_members": team_members,
         "social_accounts": social_accounts,
         "current_view": view,
+        "crm_feature_enabled": _crm_feature_enabled(),
         "active_filters": {
             "platform": platforms,
             "account": accounts,
@@ -176,6 +195,166 @@ def inbox_feed(request, workspace_id):
     if request.htmx:
         return render(request, "inbox/partials/_message_list.html", context)
     return render(request, "inbox/feed.html", context)
+
+
+# --- Leads ---
+
+
+@login_required
+@require_permission("use_inbox")
+def leads_list(request, workspace_id):
+    """List leads with lightweight CRM filters."""
+    workspace = _get_workspace(request, workspace_id)
+    if not _crm_feature_enabled():
+        raise PermissionDenied("Feature disabled.")
+
+    form = LeadFilterForm(request.GET or None)
+    leads_qs = InboxLead.objects.for_workspace(workspace.id).select_related("assigned_to", "social_account")
+
+    stage = ""
+    assignee = None
+    source_type = ""
+    account = None
+    if form.is_valid():
+        stage = form.cleaned_data.get("stage") or ""
+        assignee = form.cleaned_data.get("assignee")
+        source_type = form.cleaned_data.get("source_type") or ""
+        account = form.cleaned_data.get("account")
+
+    if stage:
+        leads_qs = leads_qs.filter(stage=stage)
+    if assignee:
+        leads_qs = leads_qs.filter(assigned_to_id=assignee)
+    if source_type:
+        leads_qs = leads_qs.filter(source_type=source_type)
+    if account:
+        leads_qs = leads_qs.filter(social_account_id=account)
+
+    leads = list(leads_qs[:MESSAGES_PER_PAGE])
+
+    context = {
+        "workspace": workspace,
+        "leads": leads,
+        "lead_filter_form": form,
+        "team_members": _workspace_team_members(workspace),
+        "social_accounts": SocialAccount.objects.filter(
+            workspace=workspace,
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        ),
+    }
+    return render(request, "inbox/leads.html", context)
+
+
+@login_required
+@require_permission("use_inbox")
+def lead_detail(request, workspace_id, lead_id):
+    """Lead detail panel with related inbox messages timeline."""
+    workspace = _get_workspace(request, workspace_id)
+    if not _crm_feature_enabled():
+        raise PermissionDenied("Feature disabled.")
+
+    lead = get_object_or_404(
+        InboxLead.objects.select_related("assigned_to", "social_account"),
+        id=lead_id,
+        workspace=workspace,
+    )
+    messages = lead.messages.select_related("social_account", "assigned_to").order_by("-received_at")[:50]
+    context = {
+        "workspace": workspace,
+        "lead": lead,
+        "messages": messages,
+        "stage_form": LeadStageForm(initial={"stage": lead.stage}),
+        "assign_form": LeadAssignForm(
+            initial={"assigned_to": str(lead.assigned_to_id) if lead.assigned_to_id else ""},
+        ),
+        "team_members": _workspace_team_members(workspace),
+    }
+    return render(request, "inbox/lead_detail.html", context)
+
+
+@login_required
+@require_permission("reply_from_inbox")
+@require_POST
+def convert_message_to_lead(request, workspace_id, message_id):
+    """Convert one inbox message into a lead and link it idempotently."""
+    workspace = _get_workspace(request, workspace_id)
+    if not _crm_feature_enabled():
+        raise PermissionDenied("Feature disabled.")
+
+    message = get_object_or_404(InboxMessage, id=message_id, workspace=workspace)
+    form = LeadConvertForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Invalid lead payload.", status=400)
+
+    service = LeadCaptureService()
+    try:
+        lead = service.manual_convert(
+            message=message,
+            payload={
+                "sender_name": form.cleaned_data.get("sender_name", ""),
+                "phone": form.cleaned_data.get("phone", ""),
+                "email": form.cleaned_data.get("email", ""),
+                "note": form.cleaned_data.get("note", ""),
+            },
+            actor=request.user,
+        )
+    except ValueError as exc:
+        return HttpResponse(str(exc), status=400)
+
+    message.refresh_from_db(fields=["lead"])
+    context = {
+        "workspace": workspace,
+        "message": message,
+        "lead": lead,
+        "convert_form": LeadConvertForm(),
+    }
+    return render(request, "inbox/partials/_lead_panel.html", context)
+
+
+@login_required
+@require_permission("reply_from_inbox")
+@require_POST
+def lead_update_stage(request, workspace_id, lead_id):
+    """Update lead stage for pipeline management."""
+    workspace = _get_workspace(request, workspace_id)
+    if not _crm_feature_enabled():
+        raise PermissionDenied("Feature disabled.")
+
+    lead = get_object_or_404(InboxLead, id=lead_id, workspace=workspace)
+    form = LeadStageForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Invalid stage.", status=400)
+
+    lead.stage = form.cleaned_data["stage"]
+    lead.save(update_fields=["stage", "updated_at"])
+    return redirect("inbox:lead_detail", workspace_id=workspace.id, lead_id=lead.id)
+
+
+@login_required
+@require_permission("reply_from_inbox")
+@require_POST
+def lead_update_assignee(request, workspace_id, lead_id):
+    """Assign a lead to a workspace member."""
+    workspace = _get_workspace(request, workspace_id)
+    if not _crm_feature_enabled():
+        raise PermissionDenied("Feature disabled.")
+
+    lead = get_object_or_404(InboxLead, id=lead_id, workspace=workspace)
+    form = LeadAssignForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Invalid assignee.", status=400)
+
+    assigned_to_id = form.cleaned_data.get("assigned_to")
+    if assigned_to_id:
+        membership = WorkspaceMembership.objects.filter(workspace=workspace, user_id=assigned_to_id).first()
+        if not membership:
+            return HttpResponse("User is not a workspace member.", status=400)
+        lead.assigned_to = membership.user
+    else:
+        lead.assigned_to = None
+
+    lead.save(update_fields=["assigned_to", "updated_at"])
+    return redirect("inbox:lead_detail", workspace_id=workspace.id, lead_id=lead.id)
 
 
 # --- Message Detail ---
@@ -223,12 +402,18 @@ def send_reply(request, workspace_id, message_id):
     account = message.social_account
     platform_reply_id = ""
 
+    reply_target_id = message.platform_message_id
+    if account.platform == "facebook":
+        conversation_id = (message.extra or {}).get("conversation_id")
+        if conversation_id:
+            reply_target_id = str(conversation_id)
+
     # Attempt to post reply via provider
     try:
         provider = get_provider(account.platform)
         result = provider.reply_to_message(
             access_token=account.oauth_access_token,
-            message_id=message.platform_message_id,
+            message_id=reply_target_id,
             text=body,
             extra=message.extra,
         )

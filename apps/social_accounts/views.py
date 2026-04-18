@@ -4,6 +4,7 @@ Handles OAuth flows, account listing, connect/reconnect/disconnect actions.
 """
 
 import logging
+import os
 import secrets
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -29,6 +30,28 @@ logger = logging.getLogger(__name__)
 
 OAUTH_STATE_MAX_AGE = 600  # 10 minutes
 OAUTH_SESSION_KEY = "social_oauth"
+
+
+def _get_zalo_env_credentials() -> dict[str, str]:
+    """Return Zalo app credentials from environment variables."""
+    return {
+        "app_id": os.getenv("PLATFORM_ZALO_APP_ID", "").strip(),
+        "app_secret": os.getenv("PLATFORM_ZALO_APP_SECRET", "").strip(),
+    }
+
+
+def _is_zalo_configured() -> bool:
+    """True when both Zalo app credentials are present."""
+    creds = _get_zalo_env_credentials()
+    return bool(creds["app_id"] and creds["app_secret"])
+
+
+def _platform_choices() -> list[tuple[str, str]]:
+    """Return connectable platform choices, including additive connectors."""
+    choices = list(PlatformCredential.Platform.choices)
+    if all(value != "zalo" for value, _label in choices):
+        choices.append(("zalo", "Zalo OA"))
+    return choices
 
 
 def _get_provider_for_platform(platform: str, org_id, **extra_credentials):
@@ -70,6 +93,9 @@ def _get_configured_platforms(org_id):
     for platform, provider_cls in PROVIDER_REGISTRY.items():
         if provider_cls().auth_type in (AuthType.SESSION, AuthType.INSTANCE_OAUTH):
             configured.add(platform)
+
+    if _is_zalo_configured():
+        configured.add("zalo")
 
     return configured
 
@@ -178,7 +204,7 @@ def account_list(request, workspace_id):
             "accounts": accounts,
             "workspace_id": workspace_id,
             "configured_platforms": configured_platforms,
-            "platform_choices": PlatformCredential.Platform.choices,
+            "platform_choices": _platform_choices(),
             "settings_active": "social_accounts",
         },
     )
@@ -205,14 +231,14 @@ def connect_platform(request, workspace_id):
             "social_accounts/connect.html",
             {
                 "workspace_id": workspace_id,
-                "platform_choices": PlatformCredential.Platform.choices,
+                "platform_choices": _platform_choices(),
                 "configured_platforms": configured_platforms,
             },
         )
 
     # POST: initiate OAuth
     platform = request.POST.get("platform", "").strip()
-    if platform not in dict(PlatformCredential.Platform.choices):
+    if platform not in dict(_platform_choices()):
         messages.error(request, "Invalid platform selected.")
         return redirect("social_accounts:connect", workspace_id=workspace_id)
 
@@ -228,6 +254,8 @@ def connect_platform(request, workspace_id):
         return redirect("social_accounts:connect_bluesky", workspace_id=workspace_id)
     if platform == PlatformCredential.Platform.MASTODON:
         return redirect("social_accounts:connect_mastodon", workspace_id=workspace_id)
+    if platform == "zalo":
+        return redirect("social_accounts:connect_zalo", workspace_id=workspace_id)
 
     # Standard OAuth flow
     provider = _get_provider_for_platform(platform, request.org.id)
@@ -312,6 +340,9 @@ def oauth_callback(request, platform):
         extra_creds: dict = {}
         if platform == PlatformCredential.Platform.MASTODON:
             extra_creds = _resolve_mastodon_extra_creds(session_data)
+
+        if platform == "zalo":
+            extra_creds = {**extra_creds, **_get_zalo_env_credentials()}
 
         provider = _get_provider_for_platform(platform, request.org.id, **extra_creds)
         redirect_uri = _build_redirect_uri(request, platform)
@@ -603,6 +634,46 @@ def connect_mastodon(request, workspace_id):
 
 
 # ------------------------------------------------------------------
+# Zalo Connect (OAuth)
+# ------------------------------------------------------------------
+
+
+@csp_update(FORM_ACTION="'self' https://oauth.zaloapp.com")
+@login_required
+@require_permission("manage_social_accounts")
+def connect_zalo(request, workspace_id):
+    """Connect a Zalo OA account via OAuth."""
+    if request.method == "GET":
+        return render(
+            request,
+            "social_accounts/zalo_connect.html",
+            {"workspace_id": workspace_id},
+        )
+
+    if not _is_zalo_configured():
+        messages.error(request, "Zalo credentials are not configured.")
+        return render(
+            request,
+            "social_accounts/zalo_connect.html",
+            {"workspace_id": workspace_id},
+        )
+
+    nonce = secrets.token_urlsafe(32)
+    state = _sign_state(workspace_id, "zalo", request.user.id, nonce)
+
+    request.session[OAUTH_SESSION_KEY] = {
+        "nonce": nonce,
+        "workspace_id": str(workspace_id),
+        "platform": "zalo",
+    }
+
+    provider = _get_provider_for_platform("zalo", request.org.id, **_get_zalo_env_credentials())
+    redirect_uri = _build_redirect_uri(request, "zalo")
+    auth_url = provider.get_auth_url(redirect_uri, state)
+    return redirect(auth_url)
+
+
+# ------------------------------------------------------------------
 # Reconnect
 # ------------------------------------------------------------------
 
@@ -622,6 +693,8 @@ def reconnect(request, workspace_id, account_id):
         return redirect("social_accounts:connect_bluesky", workspace_id=workspace_id)
     if platform == PlatformCredential.Platform.MASTODON:
         return redirect("social_accounts:connect_mastodon", workspace_id=workspace_id)
+    if platform == "zalo":
+        return redirect("social_accounts:connect_zalo", workspace_id=workspace_id)
 
     # Standard OAuth reconnect
     provider = _get_provider_for_platform(platform, request.org.id)

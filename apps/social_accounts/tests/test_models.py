@@ -90,6 +90,24 @@ class TestSocialAccount:
         assert accounts.count() == 1
         assert accounts.first().account_name == "Test Page"
 
+    def test_zalo_char_limit(self, workspace):
+        account = SocialAccount.objects.create(
+            workspace=workspace,
+            platform="zalo",
+            account_platform_id="oa-123",
+            account_name="Zalo OA",
+        )
+        assert account.char_limit == 2000
+
+    def test_zalo_platform_icon(self, workspace):
+        account = SocialAccount.objects.create(
+            workspace=workspace,
+            platform="zalo",
+            account_platform_id="oa-123",
+            account_name="Zalo OA",
+        )
+        assert account.platform_icon == "zl"
+
     def test_is_token_expiring_soon_true(self, social_account):
         social_account.token_expires_at = timezone.now() + timedelta(days=3)
         social_account.save()

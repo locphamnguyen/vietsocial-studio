@@ -1,0 +1,25 @@
+<a href="{% url 'inbox:lead_detail' workspace_id=workspace.id lead_id=lead.id %}"
+   class="block px-4 py-3 hover:bg-stone-50 transition-colors">
+    <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+            <p class="text-sm font-semibold text-stone-900 truncate">{{ lead.sender_name|default:"Unnamed lead" }}</p>
+            <p class="text-xs text-stone-500 truncate">
+                {{ lead.social_account.account_name|default:lead.social_account.account_handle }}
+            </p>
+        </div>
+        <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-stone-100 text-stone-700">
+            {{ lead.get_stage_display }}
+        </span>
+    </div>
+
+    <div class="mt-2 flex items-center justify-between gap-2">
+        <div class="text-[11px] text-stone-500 truncate">
+            {% if lead.assigned_to %}
+            {{ lead.assigned_to.get_short_name|default:lead.assigned_to.email }}
+            {% else %}
+            Unassigned
+            {% endif %}
+        </div>
+        <div class="text-[11px] text-stone-400">{{ lead.last_activity_at|timesince }} ago</div>
+    </div>
+</a>

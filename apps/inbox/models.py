@@ -8,6 +8,96 @@ from django.db import models
 from apps.common.managers import WorkspaceScopedManager
 
 
+class InboxLead(models.Model):
+    class Stage(models.TextChoices):
+        NEW = "new", "New"
+        CONTACTED = "contacted", "Contacted"
+        QUALIFIED = "qualified", "Qualified"
+        WON = "won", "Won"
+        LOST = "lost", "Lost"
+
+    class SourceType(models.TextChoices):
+        COMMENT = "comment", "Comment"
+        DM = "dm", "Direct Message"
+        MANUAL = "manual", "Manual"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    workspace = models.ForeignKey(
+        "workspaces.Workspace",
+        on_delete=models.CASCADE,
+        related_name="inbox_leads",
+    )
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inbox_leads",
+    )
+    platform = models.CharField(max_length=30, default="facebook")
+    lead_key = models.CharField(max_length=255)
+    sender_platform_id = models.CharField(max_length=255, blank=True, default="")
+    sender_name = models.CharField(max_length=255, blank=True, default="")
+    sender_handle = models.CharField(max_length=255, blank=True, default="")
+    phone = models.CharField(
+        max_length=40,
+        blank=True,
+        default="",
+        help_text="Optional. Can be enriched manually.",
+    )
+    email = models.EmailField(
+        blank=True,
+        default="",
+        help_text="Optional. Can be enriched manually.",
+    )
+    stage = models.CharField(max_length=20, choices=Stage.choices, default=Stage.NEW)
+    assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_inbox_leads",
+    )
+    source_type = models.CharField(max_length=20, choices=SourceType.choices, default=SourceType.DM)
+    first_message_at = models.DateTimeField()
+    last_activity_at = models.DateTimeField()
+    message_count = models.PositiveIntegerField(default=1)
+    extra = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = WorkspaceScopedManager()
+
+    class Meta:
+        db_table = "inbox_lead"
+        ordering = ["-last_activity_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "lead_key"],
+                name="inbox_lead_ws_key_uniq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["workspace", "stage", "-last_activity_at"],
+                name="inbox_lead_ws_stage_act",
+            ),
+            models.Index(
+                fields=["workspace", "assigned_to", "stage"],
+                name="inbox_lead_ws_assign_stg",
+            ),
+            models.Index(
+                fields=["workspace", "sender_platform_id"],
+                name="inbox_lead_ws_sender",
+            ),
+        ]
+
+    def __str__(self):
+        if self.sender_name:
+            return self.sender_name
+        return self.lead_key
+
+
 class InboxMessage(models.Model):
     class MessageType(models.TextChoices):
         COMMENT = "comment", "Comment"
@@ -91,6 +181,13 @@ class InboxMessage(models.Model):
         related_name="inbox_messages",
     )
     extra = models.JSONField(default=dict, blank=True)
+    lead = models.ForeignKey(
+        "inbox.InboxLead",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="messages",
+    )
     received_at = models.DateTimeField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -1,6 +1,16 @@
 """Context processors for sidebar and global template data."""
 
+import os
+
+from django.conf import settings
 from django.db.models import Count, Q
+
+
+def _crm_feature_enabled() -> bool:
+    setting_flag = getattr(settings, "FEATURE_FACEBOOK_CRM_LITE", None)
+    if setting_flag is not None:
+        return bool(setting_flag)
+    return os.getenv("FEATURE_FACEBOOK_CRM_LITE", "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def sidebar_context(request):
@@ -73,12 +83,16 @@ def sidebar_context(request):
 
     # Unread inbox count for sidebar badge
     sidebar_unread_inbox_count = 0
+    sidebar_lead_count = 0
+    sidebar_crm_feature_enabled = _crm_feature_enabled()
     if workspace:
-        from apps.inbox.models import InboxMessage
+        from apps.inbox.models import InboxLead, InboxMessage
 
         sidebar_unread_inbox_count = (
             InboxMessage.objects.for_workspace(workspace.id).filter(status=InboxMessage.Status.UNREAD).count()
         )
+        if sidebar_crm_feature_enabled:
+            sidebar_lead_count = InboxLead.objects.for_workspace(workspace.id).count()
 
     # Pending approval count for badge
     sidebar_pending_approvals = 0
@@ -121,6 +135,8 @@ def sidebar_context(request):
         "sidebar_pending_approvals": sidebar_pending_approvals,
         "sidebar_idea_columns": sidebar_idea_columns,
         "sidebar_idea_tags": sidebar_idea_tags,
+        "sidebar_crm_feature_enabled": sidebar_crm_feature_enabled,
+        "sidebar_lead_count": sidebar_lead_count,
     }
 
 

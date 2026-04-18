@@ -16,8 +16,10 @@ from apps.social_accounts.models import SocialAccount
 
 from .models import InboxMessage
 from .sentiment import analyze_sentiment
+from .services import LeadCaptureService
 
 logger = logging.getLogger(__name__)
+lead_capture_service = LeadCaptureService()
 
 
 @csrf_exempt
@@ -210,6 +212,11 @@ def _create_if_new(
         from .tasks import InboxSyncEngine
 
         InboxSyncEngine()._notify_new_message(obj)
+
+    try:
+        lead_capture_service.capture_from_message(obj)
+    except Exception:
+        logger.exception("lead_capture_failed for message %s", obj.id)
 
 
 # --- YouTube PubSubHubbub ---

@@ -9,6 +9,12 @@ app_name = "inbox"
 urlpatterns = [
     # Main inbox feed
     path("", views.inbox_feed, name="feed"),
+    # Leads
+    path("leads/", views.leads_list, name="leads_list"),
+    path("leads/<uuid:lead_id>/", views.lead_detail, name="lead_detail"),
+    path("leads/<uuid:lead_id>/stage/", views.lead_update_stage, name="lead_update_stage"),
+    path("leads/<uuid:lead_id>/assign/", views.lead_update_assignee, name="lead_update_assignee"),
+    path("messages/<uuid:message_id>/convert-lead/", views.convert_message_to_lead, name="convert_message_to_lead"),
     # Message detail + thread
     path("<uuid:message_id>/", views.message_detail, name="message_detail"),
     # Reply to message

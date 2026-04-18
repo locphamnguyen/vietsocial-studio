@@ -24,6 +24,7 @@ class TestProviderRegistry:
             "bluesky",
             "google_business",
             "mastodon",
+            "zalo",
         }
         assert set(PROVIDER_REGISTRY.keys()) == expected
 

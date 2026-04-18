@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}Leads - {{ workspace.name }} - Brightbean{% endblock %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <div class="flex items-center justify-between gap-4 mb-4">
+        <h1 class="text-lg font-semibold text-stone-900">Leads</h1>
+        <a href="{% url 'inbox:feed' workspace_id=workspace.id %}"
+           class="text-sm font-medium text-stone-600 hover:text-stone-900 transition-colors">Back to Inbox</a>
+    </div>
+
+    <form method="get" class="bg-white border border-stone-200 rounded-xl p-3 mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <select name="stage" class="form-input w-full">
+            {% for value, label in lead_filter_form.fields.stage.choices %}
+            <option value="{{ value }}" {% if lead_filter_form.data.stage == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+
+        <select name="source_type" class="form-input w-full">
+            {% for value, label in lead_filter_form.fields.source_type.choices %}
+            <option value="{{ value }}" {% if lead_filter_form.data.source_type == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+
+        <select name="assignee" class="form-input w-full">
+            <option value="">All assignees</option>
+            {% for member in team_members %}
+            {% with uid=member.user.id|stringformat:"s" %}
+            <option value="{{ member.user.id }}" {% if lead_filter_form.data.assignee == uid %}selected{% endif %}>
+                {{ member.user.get_short_name|default:member.user.email }}
+            </option>
+            {% endwith %}
+            {% endfor %}
+        </select>
+
+        <select name="account" class="form-input w-full">
+            <option value="">All accounts</option>
+            {% for account in social_accounts %}
+            {% with aid=account.id|stringformat:"s" %}
+            <option value="{{ account.id }}" {% if lead_filter_form.data.account == aid %}selected{% endif %}>
+                {{ account.account_name|default:account.account_handle }}
+            </option>
+            {% endwith %}
+            {% endfor %}
+        </select>
+
+        <div class="sm:col-span-2 lg:col-span-4 flex justify-end">
+            <button type="submit" class="px-4 py-2 rounded-lg text-sm font-medium text-white" style="background: var(--primary);">Apply filters</button>
+        </div>
+    </form>
+
+    {% if leads %}
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="lg:col-span-1 bg-white border border-stone-200 rounded-xl divide-y divide-stone-100">
+            {% for lead in leads %}
+            {% include "inbox/partials/_lead_row.html" with lead=lead %}
+            {% endfor %}
+        </div>
+        <div class="lg:col-span-2 bg-white border border-stone-200 rounded-xl p-4">
+            <p class="text-sm text-stone-500">Pick a lead from the list to open detail.</p>
+        </div>
+    </div>
+    {% else %}
+    <div class="bg-white border border-stone-200 rounded-xl p-8 text-center">
+        <p class="text-sm text-stone-500">No leads yet. Convert from inbox messages or wait for auto-capture.</p>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

@@ -12,12 +12,16 @@ from providers import get_provider
 
 from .models import InboxMessage, InboxSLAConfig
 from .sentiment import analyze_sentiment
+from .services import LeadCaptureService
 
 logger = logging.getLogger(__name__)
 
 
 class InboxSyncEngine:
     """Syncs inbox messages from all connected social accounts."""
+
+    def __init__(self):
+        self.lead_capture = LeadCaptureService()
 
     def sync_all(self):
         """Poll each connected account for new messages."""
@@ -84,6 +88,11 @@ class InboxSyncEngine:
             obj.sentiment = analyze_sentiment(obj.body)
             obj.save(update_fields=["sentiment"])
             self._notify_new_message(obj)
+
+        try:
+            self.lead_capture.capture_from_message(obj)
+        except Exception:
+            logger.exception("lead_capture_failed for message %s", obj.id)
 
     def _notify_new_message(self, message):
         """Send notification for a new inbox message."""

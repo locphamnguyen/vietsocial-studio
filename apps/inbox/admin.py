@@ -1,6 +1,22 @@
 from django.contrib import admin
 
-from .models import InboxMessage, InboxReply, InboxSLAConfig, InternalNote, SavedReply
+from .models import InboxLead, InboxMessage, InboxReply, InboxSLAConfig, InternalNote, SavedReply
+
+
+@admin.register(InboxLead)
+class InboxLeadAdmin(admin.ModelAdmin):
+    list_display = [
+        "sender_name",
+        "stage",
+        "source_type",
+        "assigned_to",
+        "platform",
+        "last_activity_at",
+        "message_count",
+    ]
+    list_filter = ["platform", "stage", "source_type"]
+    search_fields = ["sender_name", "sender_handle", "sender_platform_id", "phone", "email", "lead_key"]
+    raw_id_fields = ["workspace", "social_account", "assigned_to"]
 
 
 @admin.register(InboxMessage)
@@ -15,7 +31,7 @@ class InboxMessageAdmin(admin.ModelAdmin):
     ]
     list_filter = ["message_type", "status", "sentiment"]
     search_fields = ["sender_name", "sender_handle", "body"]
-    raw_id_fields = ["workspace", "social_account", "assigned_to", "parent_message", "related_post"]
+    raw_id_fields = ["workspace", "social_account", "assigned_to", "parent_message", "related_post", "lead"]
 
 
 @admin.register(InboxReply)

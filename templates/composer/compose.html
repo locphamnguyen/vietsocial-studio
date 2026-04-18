@@ -969,12 +969,13 @@
                 </button>
                 {% endif %}
 
+                {% if can_publish %}
                 <!-- Publish split-button -->
                 <div class="relative inline-flex flex-shrink-0" id="publish-anchor">
                     <!-- Mode selector (left) -->
                     <button type="button" id="publish-mode-btn"
-                            :disabled="selectedAccounts.length === 0"
-                            :class="selectedAccounts.length === 0 && 'opacity-50 cursor-not-allowed'"
+                            :disabled="selectedAccounts.length === 0{% if not can_use_publish_actions %} || true{% endif %}"
+                            :class="(selectedAccounts.length === 0{% if not can_use_publish_actions %} || true{% endif %}) && 'opacity-50 cursor-not-allowed'"
                             class="inline-flex items-center gap-1.5 pl-2 sm:pl-3 pr-1.5 sm:pr-2 py-2 text-sm font-semibold text-orange-700 bg-orange-100 rounded-l-lg hover:bg-orange-200 border border-orange-200 border-r-0 transition-all duration-150 cursor-pointer">
                         <svg id="publish-mode-icon" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                         <span id="publish-mode-label" class="hidden sm:inline">Next available</span>
@@ -982,8 +983,8 @@
                     </button>
                     <!-- Action button (right) -->
                     <button type="submit" id="publish-action-btn" name="action" value="add_to_queue"
-                            :disabled="selectedAccounts.length === 0"
-                            :class="selectedAccounts.length === 0 && 'opacity-50 cursor-not-allowed'"
+                            :disabled="selectedAccounts.length === 0{% if not can_use_publish_actions %} || true{% endif %}"
+                            :class="(selectedAccounts.length === 0{% if not can_use_publish_actions %} || true{% endif %}) && 'opacity-50 cursor-not-allowed'"
                             class="inline-flex items-center gap-1.5 pl-3 sm:pl-4 pr-3 sm:pr-5 py-2 text-sm font-semibold text-white bg-orange-500 rounded-r-lg hover:bg-orange-600 border border-orange-500 hover:border-orange-600 shadow-sm transition-all duration-150 cursor-pointer">
                         <span id="publish-action-label">Add to Queue</span>
                     </button>
@@ -1082,6 +1083,13 @@
                 <!-- Hidden fields for queue actions -->
                 <input type="hidden" name="queue_id" value="">
                 <input type="hidden" name="queue_priority" value="">
+                {% endif %}
+
+                {% if can_publish and not can_use_publish_actions and publish_gate_message %}
+                <div class="w-full basis-full mt-2 text-xs text-orange-600">
+                    {{ publish_gate_message }} Use Submit for Approval before continuing.
+                </div>
+                {% endif %}
             </div>
         </form>
 
@@ -1815,7 +1823,7 @@ async function removePendingMedia(assetId, url, btn) {
     const scheduleView = document.getElementById('publish-schedule-view');
     const backBtn = document.getElementById('publish-schedule-back');
     const scheduleConfirm = document.getElementById('publish-schedule-confirm');
-    if (!modeBtn || !popover) return;
+    if (!modeBtn || !popover || !actionBtn || actionBtn.disabled) return;
 
     // Icon SVG paths by key
     const icons = {

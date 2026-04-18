@@ -20,6 +20,7 @@ from .pinterest import PinterestProvider
 from .threads import ThreadsProvider
 from .tiktok import TikTokProvider
 from .youtube import YouTubeProvider
+from .zalo import ZaloProvider
 
 if TYPE_CHECKING:
     from .base import SocialProvider
@@ -37,6 +38,7 @@ PROVIDER_REGISTRY: dict[str, type[SocialProvider]] = {
     "bluesky": BlueskyProvider,
     "google_business": GoogleBusinessProvider,
     "mastodon": MastodonProvider,
+    "zalo": ZaloProvider,
 }
 
 

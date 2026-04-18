@@ -55,6 +55,61 @@ def _get_workspace(request, workspace_id):
     return workspace
 
 
+PUBLISH_ACTIONS = {
+    "schedule",
+    "publish_now",
+    "add_to_queue",
+    "add_to_queue_priority",
+}
+
+PUBLISH_READY_STATUSES = {
+    PlatformPost.Status.APPROVED,
+    PlatformPost.Status.SCHEDULED,
+    PlatformPost.Status.PUBLISHING,
+    PlatformPost.Status.PUBLISHED,
+    PlatformPost.Status.FAILED,
+}
+
+
+def _workflow_requires_publish_gate(workflow_mode):
+    return workflow_mode in {
+        Workspace.ApprovalWorkflowMode.REQUIRED_INTERNAL,
+        Workspace.ApprovalWorkflowMode.REQUIRED_INTERNAL_AND_CLIENT,
+    }
+
+
+def _build_publish_gate_message(workflow_mode):
+    if workflow_mode == Workspace.ApprovalWorkflowMode.REQUIRED_INTERNAL_AND_CLIENT:
+        return "This workspace requires internal and client approval before scheduling or publishing."
+    return "This workspace requires internal approval before scheduling or publishing."
+
+
+def _parse_selected_account_ids(raw_value):
+    return {account_id.strip() for account_id in (raw_value or "").split(",") if account_id.strip()}
+
+
+def _is_publish_ready_for_workflow(workflow_mode, statuses):
+    if not _workflow_requires_publish_gate(workflow_mode):
+        return True
+    if not statuses:
+        return False
+    return all(status in PUBLISH_READY_STATUSES for status in statuses)
+
+
+def _can_run_publish_action(workspace, post, selected_account_ids):
+    if not _workflow_requires_publish_gate(workspace.approval_workflow_mode):
+        return True
+    if not selected_account_ids or post is None or not post.pk:
+        return False
+
+    selected_statuses = list(
+        post.platform_posts.filter(social_account_id__in=selected_account_ids).values_list("status", flat=True)
+    )
+    if len(selected_statuses) != len(selected_account_ids):
+        return False
+    return _is_publish_ready_for_workflow(workspace.approval_workflow_mode, selected_statuses)
+
+
 def _sync_platform_posts(request, post, workspace, initial_status=None):
     """Sync platform post selections from form data.
 
@@ -376,6 +431,12 @@ def compose(request, workspace_id, post_id=None):
     show_resubmit_button = (
         post is not None and post.platform_posts.filter(status__in=("changes_requested", "rejected")).exists()
     )
+    post_platform_statuses = list(post.platform_posts.values_list("status", flat=True)) if post else []
+    publish_ready_by_workflow = _is_publish_ready_for_workflow(workflow_mode, post_platform_statuses)
+    can_use_publish_actions = publish_ready_by_workflow
+    publish_gate_message = ""
+    if _workflow_requires_publish_gate(workflow_mode) and not publish_ready_by_workflow:
+        publish_gate_message = _build_publish_gate_message(workflow_mode)
 
     # Approval history and comments for existing posts
     approval_history = []
@@ -451,6 +512,8 @@ def compose(request, workspace_id, post_id=None):
         "default_first_comment": default_first_comment,
         "default_hashtags": json.dumps(default_hashtags),
         "can_publish": can_publish,
+        "can_use_publish_actions": can_use_publish_actions,
+        "publish_gate_message": publish_gate_message,
         "can_approve": can_approve,
         "can_view_internal_notes": can_view_internal_notes,
         "is_edit": post is not None,
@@ -539,6 +602,23 @@ def save_post(request, workspace_id, post_id=None):
     post.workspace = workspace
     if not post_id:
         post.author = request.user
+
+    if action in PUBLISH_ACTIONS:
+        selected_account_ids = _parse_selected_account_ids(request.POST.get("selected_accounts", ""))
+        if not selected_account_ids:
+            return JsonResponse(
+                {"errors": {"publish": "Select at least one channel before scheduling or publishing."}},
+                status=400,
+            )
+        if not _can_run_publish_action(workspace, post, selected_account_ids):
+            return JsonResponse(
+                {
+                    "errors": {
+                        "approval": _build_publish_gate_message(workspace.approval_workflow_mode)
+                    }
+                },
+                status=403,
+            )
 
     # Handle action — note that Post itself no longer carries an editorial
     # status: every transition below operates on the PlatformPost children,
@@ -789,6 +869,12 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
     approval_states = {"approved", "pending_review", "pending_client", "changes_requested", "rejected"}
     if target in ("scheduled", "publishing") and not perms.get("publish_directly", False):
         raise PermissionDenied("You do not have permission to schedule this post.")
+    if target in ("scheduled", "publishing") and _workflow_requires_publish_gate(workspace.approval_workflow_mode):
+        if pp.status not in PUBLISH_READY_STATUSES:
+            return JsonResponse(
+                {"error": _build_publish_gate_message(workspace.approval_workflow_mode)},
+                status=403,
+            )
     if target in approval_states and not perms.get("approve_posts", False) and target != "pending_review":
         raise PermissionDenied("You do not have permission to make approval decisions.")
 

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% load humanize %}
+
+{% block title %}{{ lead.sender_name|default:"Lead" }} - Leads - {{ workspace.name }} - Brightbean{% endblock %}
+
+{% block content %}
+<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+    <div class="flex items-center justify-between gap-4 mb-4">
+        <div>
+            <h1 class="text-lg font-semibold text-stone-900">{{ lead.sender_name|default:"Unnamed lead" }}</h1>
+            <p class="text-xs text-stone-500">{{ lead.get_source_type_display }} · Last activity {{ lead.last_activity_at|timesince }} ago</p>
+        </div>
+        <a href="{% url 'inbox:leads_list' workspace_id=workspace.id %}"
+           class="text-sm font-medium text-stone-600 hover:text-stone-900 transition-colors">Back to Leads</a>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="lg:col-span-1 space-y-4">
+            <div class="bg-white border border-stone-200 rounded-xl p-4">
+                <h2 class="text-sm font-semibold text-stone-900 mb-3">Lead info</h2>
+                {% include "inbox/partials/_lead_panel.html" with message=None %}
+            </div>
+
+            <div class="bg-white border border-stone-200 rounded-xl p-4">
+                <h2 class="text-sm font-semibold text-stone-900 mb-3">Pipeline</h2>
+                <form method="post" action="{% url 'inbox:lead_update_stage' workspace_id=workspace.id lead_id=lead.id %}" class="space-y-2">
+                    {% csrf_token %}
+                    <select name="stage" class="form-input w-full">
+                        {% for value, label in stage_form.fields.stage.choices %}
+                        <option value="{{ value }}" {% if lead.stage == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="w-full px-3 py-2 rounded-lg text-sm font-medium text-white" style="background: var(--primary);">Update stage</button>
+                </form>
+
+                <form method="post" action="{% url 'inbox:lead_update_assignee' workspace_id=workspace.id lead_id=lead.id %}" class="space-y-2 mt-3">
+                    {% csrf_token %}
+                    <select name="assigned_to" class="form-input w-full">
+                        <option value="">Unassigned</option>
+                        {% for member in team_members %}
+                        <option value="{{ member.user.id }}" {% if lead.assigned_to_id == member.user.id %}selected{% endif %}>
+                            {{ member.user.get_short_name|default:member.user.email }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                    <button type="submit" class="w-full px-3 py-2 rounded-lg text-sm font-medium text-stone-700 border border-stone-300 bg-white hover:bg-stone-50">Update assignee</button>
+                </form>
+            </div>
+        </div>
+
+        <div class="lg:col-span-2 bg-white border border-stone-200 rounded-xl p-4">
+            <h2 class="text-sm font-semibold text-stone-900 mb-3">Related messages</h2>
+            {% if messages %}
+            <div class="space-y-3">
+                {% for message in messages %}
+                <div class="border border-stone-200 rounded-lg p-3">
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                        <div class="text-xs text-stone-500">
+                            {{ message.get_message_type_display }} · {{ message.social_account.account_name|default:message.social_account.account_handle }}
+                        </div>
+                        <div class="text-xs text-stone-400">{{ message.received_at|date:"N j, Y g:i A" }}</div>
+                    </div>
+                    <p class="text-sm text-stone-800 whitespace-pre-wrap">{{ message.body }}</p>
+                    <a href="{% url 'inbox:message_detail' workspace_id=workspace.id message_id=message.id %}" class="inline-block mt-2 text-xs font-medium text-orange-700 hover:text-orange-800">Open in Inbox</a>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p class="text-sm text-stone-500">No messages linked to this lead yet.</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}
